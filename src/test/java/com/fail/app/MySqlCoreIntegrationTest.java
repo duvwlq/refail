@@ -2,11 +2,15 @@ package com.fail.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.fail.app.common.exception.ApiException;
 import com.fail.app.common.exception.ErrorCode;
 import com.fail.app.domain.admin.dto.request.AdminActionRequest;
 import com.fail.app.domain.admin.service.AdminService;
+import com.fail.app.domain.auth.controller.AuthController;
 import com.fail.app.domain.auth.repository.RefreshTokenRepository;
 import com.fail.app.domain.auth.service.RefreshTokenService;
 import com.fail.app.domain.category.entity.Category;
@@ -36,7 +40,9 @@ import com.fail.app.domain.user.entity.User;
 import com.fail.app.domain.user.entity.UserRole;
 import com.fail.app.domain.user.entity.UserStatus;
 import com.fail.app.domain.user.repository.UserRepository;
+import jakarta.servlet.http.Cookie;
 import java.sql.Connection;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -47,10 +53,13 @@ import java.util.concurrent.Future;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.MockMvc;
 
+@AutoConfigureMockMvc
 class MySqlCoreIntegrationTest extends MySqlContainerIntegrationSupport {
 
     private static final int CONCURRENT_USER_COUNT = 8;
@@ -96,6 +105,9 @@ class MySqlCoreIntegrationTest extends MySqlContainerIntegrationSupport {
 
     @Autowired
     private RefreshTokenRepository refreshTokenRepository;
+
+    @Autowired
+    private MockMvc mockMvc;
 
     @Test
     void flywayCreatesAndValidatesTheSchemaOnMySql() throws Exception {
@@ -144,6 +156,44 @@ class MySqlCoreIntegrationTest extends MySqlContainerIntegrationSupport {
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void lateRefreshReuseCommitsFamilyRevocationThroughHttpOnMySql() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        User user = saveUser(
+                "mysql-refresh-reuse-" + suffix + "@example.com",
+                "mysql-refresh-reuse-" + suffix,
+                UserStatus.ACTIVE
+        );
+        var issued = refreshTokenService.issue(user);
+        var original = refreshTokenRepository.findTopByUserIdOrderByIdDesc(user.getId()).orElseThrow();
+        var originalCookie = new Cookie(AuthController.REFRESH_COOKIE_NAME, issued.rawToken());
+        String familyId = original.getFamilyId();
+
+        Cookie replacement = mockMvc.perform(post("/api/v1/auth/refresh").cookie(originalCookie))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getCookie(AuthController.REFRESH_COOKIE_NAME);
+        assertThat(replacement).isNotNull();
+        assertThat(replacement.getValue()).isNotEqualTo(originalCookie.getValue());
+        assertThat(refreshTokenRepository.countByFamilyIdAndRevokedAtIsNull(familyId)).isEqualTo(1);
+
+        refreshTokenService.issue(user);
+        String otherFamilyId = refreshTokenRepository.findTopByUserIdOrderByIdDesc(user.getId())
+                .orElseThrow().getFamilyId();
+        assertThat(otherFamilyId).isNotEqualTo(familyId);
+
+        // Put the original token outside the grace window without waiting in the test.
+        jdbcTemplate.update("update refresh_tokens set revoked_at = ? where id = ?",
+                LocalDateTime.now().minusDays(1), original.getId());
+        mockMvc.perform(post("/api/v1/auth/refresh").cookie(originalCookie))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTH_007"));
+
+        assertThat(refreshTokenRepository.countByFamilyIdAndRevokedAtIsNull(familyId)).isZero();
+        assertThat(refreshTokenRepository.countByFamilyIdAndRevokedAtIsNull(otherFamilyId)).isEqualTo(1);
+        mockMvc.perform(post("/api/v1/auth/refresh").cookie(replacement))
+                .andExpect(status().isUnauthorized());
     }
 
     @Test

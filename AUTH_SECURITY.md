@@ -45,7 +45,8 @@ sequenceDiagram
 
 - 정상 회전 직후 짧은 유예 구간에 같은 토큰이 다시 오면 중복 갱신으로 판단하고 `AUTH_005`를 반환한다.
 - 유예 구간이 지난 폐기 토큰이 재사용되면 탈취 가능성으로 판단한다.
-- 재사용이 탐지되면 같은 `familyId`의 활성 Refresh Token을 모두 폐기한다.
+- 재사용이 탐지되면 같은 `familyId`의 활성 Refresh Token을 DB에서 폐기하고 `401/AUTH_007`을 반환한다. 다른 로그인에서 발급한 토큰 계열은 유지한다.
+- 만료된 Refresh Token은 DB에 폐기를 기록한 뒤 `401/AUTH_006`을 반환한다.
 - 사용자 제한 시 해당 사용자의 모든 활성 Refresh Token을 즉시 폐기한다.
 
 유예 구간은 네트워크 중복 요청이 정상 세션까지 모두 폐기하는 것을 방지하기 위한 절충이다. 프론트엔드 single-flight와 서버의 비관적 잠금을 함께 사용해 유효한 토큰 흐름은 하나만 유지한다.
@@ -58,8 +59,8 @@ sequenceDiagram
 
 ## 6. 검증
 
-- `AuthSessionIntegrationTest`: 로그인, 해시 저장, 회전, 중복 갱신, 로그아웃, 제한 사용자 정책
-- `MySqlCoreIntegrationTest`: Flyway `V6`, MySQL 비관적 잠금, 동시 갱신 후 활성 토큰 1개
+- [AuthSessionIntegrationTest](src/test/java/com/fail/app/AuthSessionIntegrationTest.java)는 로그인, 해시 저장, 회전, 중복 갱신, 만료·로그아웃 이후 DB 폐기, 제한 사용자 정책을 검증한다.
+- [MySqlCoreIntegrationTest](src/test/java/com/fail/app/MySqlCoreIntegrationTest.java)는 동시 갱신 후 활성 토큰이 1개인지, 유예 시간이 지난 토큰의 재사용을 HTTP 계층에서 거부한 뒤 해당 계열의 활성 토큰이 0개인지 검증한다.
 - `JwtTokenProviderTest`: 서명과 issuer 검증
 - `scripts/test-production-deployment.ps1`: 실제 HTTPS 프록시에서 Secure·HttpOnly·SameSite·Path, 회전과 로그아웃 폐기 검증
 

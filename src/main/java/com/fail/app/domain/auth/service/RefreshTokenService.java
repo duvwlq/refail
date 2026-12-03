@@ -35,7 +35,7 @@ public class RefreshTokenService {
         return issue(user, UUID.randomUUID().toString());
     }
 
-    @Transactional(noRollbackFor = ApiException.class)
+    @Transactional(noRollbackFor = RefreshTokenRevocationException.class)
     public RotatedRefreshToken rotate(String rawToken) {
         if (rawToken == null || rawToken.isBlank()) {
             throw new ApiException(ErrorCode.REFRESH_TOKEN_REQUIRED);
@@ -47,14 +47,14 @@ public class RefreshTokenService {
 
         if (current.isExpired(now)) {
             current.revoke(now);
-            throw new ApiException(ErrorCode.INVALID_REFRESH_TOKEN);
+            throw new RefreshTokenRevocationException(ErrorCode.INVALID_REFRESH_TOKEN);
         }
         if (current.isRevoked()) {
             boolean concurrentRetry = current.getReplacedByTokenHash() != null
                     && current.getRevokedAt().isAfter(now.minusSeconds(jwtProperties.refreshReuseGraceSeconds()));
             if (!concurrentRetry) {
                 refreshTokenRepository.revokeActiveFamily(current.getFamilyId(), now);
-                throw new ApiException(ErrorCode.REFRESH_TOKEN_REUSED);
+                throw new RefreshTokenRevocationException(ErrorCode.REFRESH_TOKEN_REUSED);
             }
             throw new ApiException(ErrorCode.REFRESH_TOKEN_ALREADY_ROTATED);
         }

@@ -4,18 +4,22 @@
 
 Re:Fail은 성공과 행복이 주로 노출되는 환경에서 크고 작은 실패를 안전하게 기록하고, 후속 기록을 통해 다시 시도하거나 극복하는 과정을 남기는 서비스입니다. 불행을 전시하는 것이 아니라 실패를 돌아보고 같은 실수를 반복하지 않도록 돕는 것을 목표로 합니다.
 
+## 핵심 구현과 검증
+
+- **Refresh Token 회전과 재사용 대응.** 토큰은 해시로 저장합니다. 갱신 유예 시간 이후 재사용을 감지하면 API가 `401/AUTH_007`을 반환하면서 해당 토큰 계열을 DB에서 폐기합니다. [서비스 코드](src/main/java/com/fail/app/domain/auth/service/RefreshTokenService.java) · [인증 통합 테스트](src/test/java/com/fail/app/AuthSessionIntegrationTest.java) · [MySQL HTTP 회귀 테스트](src/test/java/com/fail/app/MySqlCoreIntegrationTest.java)
+- **공감·신고 집계 정합성.** 부모 게시글 집계를 원자적으로 갱신합니다. MySQL 8.4 통합 테스트에서 공감 8건과 신고 8건을 각각 동시에 처리한 뒤 실제 저장 행과 집계 값을 비교합니다. [집계 코드](src/main/java/com/fail/app/domain/post/repository/PostRepository.java) · [MySQL 동시성 테스트](src/test/java/com/fail/app/MySqlCoreIntegrationTest.java)
+- **공개 게시글 검색.** MySQL ngram FULLTEXT 검색과 LIKE 대체 경로를 제공합니다. 통합 테스트는 한국어 검색과 숨김 게시글 제외를 확인합니다. [검색 코드](src/main/java/com/fail/app/domain/post/service/PostQueryService.java) · [MySQL 검색 테스트](src/test/java/com/fail/app/MySqlCoreIntegrationTest.java)
+
+Java 21과 Docker를 준비한 뒤 저장소 루트에서 실행합니다.
+
+```powershell
+Copy-Item .env.example .env
+# .env의 예시 비밀번호와 JWT 시크릿을 로컬 값으로 바꿉니다.
+docker compose up --build -d
+.\gradlew.bat test --tests AuthSessionIntegrationTest --tests MySqlCoreIntegrationTest
+```
+
 ![Re:Fail 메인 화면](docs/assets/refail-home.png)
-
-## 핵심 성과
-
-| 문제 | 개선 결과 |
-| --- | --- |
-| MySQL 5만 건 본문 검색 | `%LIKE%` 평균 `72.47ms`에서 ngram FULLTEXT `6.57ms`로 단축 |
-| 관리자 운영 지표 | SQL `7개 → 2개`, 집계 평균 `6.75ms → 3.18ms` |
-| 공감·신고 동시 요청 | MySQL 8.4에서 각 8개 동시 요청의 행 수와 집계 값 일치 |
-| 인증 수명주기 | 15분 Access Token, 회전형 Refresh Token, 재사용 탐지와 계열 폐기 |
-| 자동 검증 | 백엔드 40개, Playwright P0 3개, HTTPS 운영 배포 스모크 10단계 |
-| 운영 경계 | Caddy HTTPS 단일 진입점, DB·백엔드·프론트엔드 호스트 포트 비노출 |
 
 ## 핵심 기능
 
@@ -66,15 +70,14 @@ flowchart LR
 - 페이지 내 후속 기록 존재 여부 일괄 조회
 - 사용자 기록·실패 크기·후속 상태에 맞춘 MySQL 복합 인덱스
 - 게시글 10건 목록 조회 SQL 최대 3회 회귀 테스트
-- 로컬 워밍업 후 게시글 목록 평균 응답 약 26ms
-- MySQL ngram FULLTEXT 검색 적용: 5만 건 본문 검색 평균 `72.47ms → 6.57ms`
-- 관리자 운영 지표 API SQL `7개 → 2개`, 집계 평균 `6.75ms → 3.18ms`
+- MySQL ngram FULLTEXT 및 LIKE 검색 비교용 벤치마크 제공. [측정 코드](src/test/java/com/fail/app/SearchPerformanceBenchmarkTest.java)
+- 관리자 운영 지표 요청의 SQL 수를 확인하는 회귀 테스트. [지표 쿼리 테스트](src/test/java/com/fail/app/AdminMetricsQueryIntegrationTest.java)
 
 ### 동시성과 정합성
 
 - 공감·신고 카운터를 DB 원자적 UPDATE로 갱신
 - 실제 MySQL 8.4에서 공감·신고 각각 8개 동시 요청의 카운터와 실제 행 개수 일치 검증
-- 자식 행 INSERT와 부모 집계 UPDATE의 잠금 순서를 통일해 InnoDB 교착 상태 제거
+- 공감·신고 작성에서 부모 집계 UPDATE를 자식 행 INSERT보다 먼저 수행해 잠금 순서를 통일
 - 유니크 제약 충돌을 도메인별 `409 Conflict`로 변환
 
 ### 보안과 운영
@@ -200,9 +203,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-productio
 
 이 검증은 HTTP 리다이렉트, 보안 헤더, Swagger 비노출, Secure Refresh Cookie 회전, 게시글 작성, 로그아웃 후 토큰 폐기와 Caddy 외 포트 비노출을 확인합니다.
 
-백엔드 전체 테스트에는 Docker 기반 MySQL 8.4 Testcontainers 테스트가 포함됩니다. Flyway 마이그레이션, 동시 공감·신고·토큰 갱신 정합성, 사용자 운영 이력, 삭제 사용자와 비활성 카테고리 정책을 실제 MySQL에서 검증합니다. 최종 검증 기준 40개 테스트가 모두 통과했습니다.
+백엔드 전체 테스트에는 Docker 기반 MySQL 8.4 Testcontainers 테스트가 포함됩니다. Flyway 마이그레이션, 동시 공감·신고·토큰 갱신 정합성, 사용자 운영 이력, 삭제 사용자와 비활성 카테고리 정책을 MySQL에서 검증합니다.
 
-검색 성능은 별도 작업으로 재현할 수 있습니다.
+검색 벤치마크는 합성 게시글을 넣고 LIKE와 FULLTEXT 검색의 SQL count 쿼리를 비교합니다. 실행 방법과 기존 측정의 환경은 [성능 설계](PERFORMANCE.md)에 정리했습니다.
 
 ```powershell
 .\scripts\benchmark-search.ps1 -PostCount 10000
