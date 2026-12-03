@@ -74,7 +74,7 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
-    @Transactional
+    @Transactional(noRollbackFor = RefreshTokenRevocationException.class)
     public IssuedAuthSession refresh(String refreshToken) {
         var rotated = refreshTokenService.rotate(refreshToken);
         return new IssuedAuthSession(new LoginResponse(

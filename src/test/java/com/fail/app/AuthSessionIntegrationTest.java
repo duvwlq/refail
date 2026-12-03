@@ -12,12 +12,14 @@ import com.fail.app.domain.user.entity.UserRole;
 import com.fail.app.domain.user.entity.UserStatus;
 import com.fail.app.domain.user.repository.UserRepository;
 import jakarta.servlet.http.Cookie;
+import java.time.LocalDateTime;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -40,6 +42,9 @@ class AuthSessionIntegrationTest {
     @Autowired
     private PasswordEncoder passwordEncoder;
 
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
     @BeforeEach
     void setUp() {
         refreshTokenRepository.deleteAll();
@@ -58,6 +63,7 @@ class AuthSessionIntegrationTest {
 
         Cookie firstCookie = login.getResponse().getCookie(REFRESH_COOKIE);
         assertThat(firstCookie).isNotNull();
+        String familyId = refreshTokenRepository.findAll().getFirst().getFamilyId();
         assertThat(refreshTokenRepository.findAll())
                 .singleElement()
                 .satisfies(token -> assertThat(token.getTokenHash()).isNotEqualTo(firstCookie.getValue()));
@@ -76,13 +82,32 @@ class AuthSessionIntegrationTest {
         mockMvc.perform(post("/api/v1/auth/refresh").cookie(firstCookie))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("AUTH_005"));
+        assertThat(refreshTokenRepository.countByFamilyIdAndRevokedAtIsNull(familyId)).isEqualTo(1);
 
         mockMvc.perform(post("/api/v1/auth/logout").cookie(rotatedCookie))
                 .andExpect(status().isNoContent())
                 .andExpect(cookie().maxAge(REFRESH_COOKIE, 0));
+        assertThat(refreshTokenRepository.countByFamilyIdAndRevokedAtIsNull(familyId)).isZero();
 
         mockMvc.perform(post("/api/v1/auth/refresh").cookie(rotatedCookie))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void expiredRefreshCommitsRevocationAndReturnsTheExistingError() throws Exception {
+        User user = saveUser(UserStatus.ACTIVE);
+        Cookie refreshCookie = login().andExpect(status().isOk()).andReturn().getResponse().getCookie(REFRESH_COOKIE);
+        assertThat(refreshCookie).isNotNull();
+        var original = refreshTokenRepository.findTopByUserIdOrderByIdDesc(user.getId()).orElseThrow();
+        assertThat(original.getRevokedAt()).isNull();
+        jdbcTemplate.update("update refresh_tokens set expires_at = ? where id = ?",
+                LocalDateTime.now().minusDays(1), original.getId());
+
+        mockMvc.perform(post("/api/v1/auth/refresh").cookie(refreshCookie))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTH_006"));
+
+        assertThat(refreshTokenRepository.findById(original.getId()).orElseThrow().getRevokedAt()).isNotNull();
     }
 
     @Test
