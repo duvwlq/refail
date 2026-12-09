@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fail.app.common.exception.ApiException;
 import com.fail.app.common.exception.ErrorCode;
+import com.fail.app.common.security.JwtTokenProvider;
 import com.fail.app.domain.admin.dto.request.AdminActionRequest;
 import com.fail.app.domain.admin.service.AdminService;
 import com.fail.app.domain.auth.controller.AuthController;
@@ -58,6 +59,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 
 @AutoConfigureMockMvc
 class MySqlCoreIntegrationTest extends MySqlContainerIntegrationSupport {
@@ -108,6 +110,9 @@ class MySqlCoreIntegrationTest extends MySqlContainerIntegrationSupport {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @Autowired
+    private JwtTokenProvider jwtTokenProvider;
 
     @Test
     void flywayCreatesAndValidatesTheSchemaOnMySql() throws Exception {
@@ -230,6 +235,50 @@ class MySqlCoreIntegrationTest extends MySqlContainerIntegrationSupport {
                 .isEqualTo(CONCURRENT_USER_COUNT);
         assertThat(postRepository.findById(reportPost.getId()).orElseThrow().getReportCount())
                 .isEqualTo(CONCURRENT_USER_COUNT);
+    }
+
+    @Test
+    void sameReporterConcurrentHttpRequestsLeaveOneReportAndOneCounterOnMySql() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        User author = saveUser("duplicate-author-" + suffix + "@example.com",
+                "duplicate-author-" + suffix, UserStatus.ACTIVE);
+        User reporter = saveUser("duplicate-reporter-" + suffix + "@example.com",
+                "duplicate-reporter-" + suffix, UserStatus.ACTIVE);
+        Category category = saveCategory("duplicate-report-" + suffix, true);
+        Post reportPost = savePost(author, category, "duplicate report " + suffix);
+        String accessToken = jwtTokenProvider.createAccessToken(reporter);
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<MvcResult>> results = java.util.stream.IntStream.range(0, 2)
+                    .mapToObj(index -> executor.submit(() -> {
+                        ready.countDown();
+                        start.await();
+                        return mockMvc.perform(post("/api/v1/posts/{postId}/reports", reportPost.getId())
+                                        .header("Authorization", "Bearer " + accessToken)
+                                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                                        .content("{\"reasonType\":\"SPAM\",\"reasonDetail\":\"duplicate race\"}"))
+                                .andReturn();
+                    }))
+                    .toList();
+            ready.await();
+            start.countDown();
+
+            assertThat(results.stream().map(result -> {
+                try {
+                    return result.get().getResponse().getStatus();
+                } catch (Exception exception) {
+                    throw new AssertionError("Concurrent HTTP request failed", exception);
+                }
+            }).toList()).containsExactlyInAnyOrder(200, 409);
+        } finally {
+            executor.shutdownNow();
+        }
+
+        assertThat(reportRepository.countByTargetTypeAndTargetId(ReportTargetType.POST, reportPost.getId())).isEqualTo(1);
+        assertThat(postRepository.findById(reportPost.getId()).orElseThrow().getReportCount()).isEqualTo(1);
     }
 
     @Test
