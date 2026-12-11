@@ -8,6 +8,7 @@ Re:Fail은 성공과 행복이 주로 노출되는 환경에서 크고 작은 �
 
 - **Refresh Token 회전과 재사용 대응.** 토큰은 해시로 저장합니다. 갱신 유예 시간 이후 재사용을 감지하면 API가 `401/AUTH_007`을 반환하면서 해당 토큰 계열을 DB에서 폐기합니다. [서비스 코드](src/main/java/com/fail/app/domain/auth/service/RefreshTokenService.java) · [인증 통합 테스트](src/test/java/com/fail/app/AuthSessionIntegrationTest.java) · [MySQL HTTP 회귀 테스트](src/test/java/com/fail/app/MySqlCoreIntegrationTest.java)
 - **공감·신고 집계 정합성.** 부모 게시글 집계를 원자적으로 갱신합니다. MySQL 8.4 통합 테스트에서 공감 8건과 신고 8건을 각각 동시에 처리한 뒤 실제 저장 행과 집계 값을 비교합니다. [집계 코드](src/main/java/com/fail/app/domain/post/repository/PostRepository.java) · [MySQL 동시성 테스트](src/test/java/com/fail/app/MySqlCoreIntegrationTest.java)
+- **동일 사용자 중복 신고 검증 초안.** 별도 PR은 한 사용자가 같은 게시글을 동시에 두 번 신고할 때 HTTP 응답과 최종 MySQL 신고 행·카운터를 확인합니다. [테스트](src/test/java/com/fail/app/MySqlCoreIntegrationTest.java) · [검증 범위](docs/validation/duplicate-report-2026-12-09.md). 병합 전까지 공개 `main`에 이 추가 검증은 포함되지 않습니다.
 - **공개 게시글 검색.** MySQL ngram FULLTEXT 검색과 LIKE 대체 경로를 제공합니다. 통합 테스트는 한국어 검색과 숨김 게시글 제외를 확인합니다. [검색 코드](src/main/java/com/fail/app/domain/post/service/PostQueryService.java) · [MySQL 검색 테스트](src/test/java/com/fail/app/MySqlCoreIntegrationTest.java)
 
 Java 21과 Docker를 준비한 뒤 저장소 루트에서 실행합니다.
